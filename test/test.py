@@ -64,20 +64,29 @@ sample_path = os.path.join(test_dir, 'samples')
 output_path = os.path.join(test_dir, 'outputs')
 
 
-def build_pages_pdf_bytes(content_streams):
-    '''A letter-size PDF with one Helvetica page per content stream.'''
+def build_pages_pdf_bytes(content_streams, with_image=False):
+    '''A letter-size PDF with Helvetica (/F1), Helvetica-Bold (/F2), and optional /Im1.'''
     count = len(content_streams)
     kids = ' '.join(f'{3 + 2*i} 0 R' for i in range(count))
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R >>',
         f'<< /Type /Pages /Kids [{kids}] /Count {count} >>'.encode(),
     ]
-    font = 3 + 2*count
+    font_regular = 3 + 2*count
+    font_bold = font_regular + 1
+    image_ref = f' /XObject << /Im1 {font_bold + 1} 0 R >>' if with_image else ''
     for index, stream in enumerate(content_streams):
         objects.append(
-            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {4 + 2*index} 0 R >>'.encode())
+            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_regular} 0 R /F2 {font_bold} 0 R >>{image_ref} >> /Contents {4 + 2*index} 0 R >>'.encode())
         objects.append(b'<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream')
     objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>')
+    if with_image:
+        img_data = bytes([210, 225, 245]) * (20 * 10)
+        objects.append(
+            f'<< /Type /XObject /Subtype /Image /Width 20 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {len(img_data)} >>\nstream\n'.encode()
+            + img_data + b'\nendstream'
+        )
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = [0]
     for index, obj in enumerate(objects, start=1):
@@ -94,15 +103,15 @@ def build_pages_pdf_bytes(content_streams):
     return bytes(pdf)
 
 
-def text_at(x, y, text, size=10):
-    return f'BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET '.encode()
+def text_at(x, y, text, size=10, font='F1'):
+    return f'BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET '.encode()
 
 
-def convert_pages(tmp_name, content_streams):
+def convert_pages(tmp_name, content_streams, with_image=False):
     pdf_file = os.path.join(output_path, f'{tmp_name}.pdf')
     docx_file = os.path.join(output_path, f'{tmp_name}.docx')
     with open(pdf_file, 'wb') as f:
-        f.write(build_pages_pdf_bytes(content_streams))
+        f.write(build_pages_pdf_bytes(content_streams, with_image=with_image))
     cv = Converter(pdf_file)
     try:
         cv.convert(docx_file, raw_exceptions=True)
@@ -927,6 +936,170 @@ class TestConversion:
             assert break_paragraph._p.pPr.find(qn('w:spacing')).get(qn('w:lineRule')) == 'exact'
             previous = break_paragraph._p.getprevious()
             assert previous.tag != qn('w:p') or previous.find(qn('w:r')) is not None
+
+    def test_bare_numbers_do_not_corrupt_or_disable_page_number_fields(self):
+        '''Standalone years in headers/footers stay literal text and do not disable footer fields.'''
+        standalone_header_year = convert_pages('furniture-header-year', [
+            text_at(72, 750, 'ANNUAL REPORT') + text_at(500, 750, '2026')
+            + text_at(72, 500, f'Body {n}')
+            + text_at(280, 40, f'Page {n} of 3')
+            for n in (1, 2, 3)
+        ])
+        for section in standalone_header_year.sections:
+            assert page_fields(section.header) == []
+            assert '2026' in part_text(section.header)
+            assert page_fields(section.footer) == ['PAGE', 'NUMPAGES']
+
+        styled_year_runs = convert_pages('furniture-styled-year', [
+            text_at(72, 750, 'REPORT ') + text_at(120, 750, '2026', font='F2')
+            + text_at(72, 500, f'Body {n}')
+            + text_at(72, 40, 'Copyright ') + text_at(122, 40, '2026', font='F2') + text_at(150, 40, ' ACME')
+            + text_at(480, 40, f'Page {n} of 3')
+            for n in (1, 2, 3)
+        ])
+        for section in styled_year_runs.sections:
+            assert page_fields(section.header) == []
+            assert page_fields(section.footer) == ['PAGE', 'NUMPAGES']
+            field_values = [
+                ''.join(t.text or '' for t in field.iter(qn('w:t')))
+                for field in section.footer._element.iter(qn('w:fldSimple'))
+            ]
+            assert '2026' not in field_values
+
+    def test_split_run_page_numbers_become_page_and_numpages_fields(self):
+        '''A page number split across styled runs still converts to PAGE and NUMPAGES.'''
+        document = convert_pages('furniture-split-runs', [
+            text_at(72, 500, f'Body {n}')
+            + text_at(260, 40, 'Page ') + text_at(287, 40, f'{n}', font='F2')
+            + text_at(295, 40, ' of ') + text_at(312, 40, '3', font='F2')
+            for n in (1, 2, 3)
+        ])
+        for index, section in enumerate(document.sections, start=1):
+            assert page_fields(section.footer) == ['PAGE', 'NUMPAGES']
+            assert f'Page {index} of 3' in part_text(section.footer)
+
+    def test_single_page_bare_year_stays_in_body(self):
+        '''An isolated bare number like a year at the bottom of a one-page PDF is not a footer.'''
+        document = convert_pages('furniture-single-year', [text_at(72, 700, 'Scope item') + text_at(72, 40, '2026')])
+        assert '2026' in body_text(document)
+        assert not part_text(document.sections[0].footer).strip()
+
+    def test_composite_inline_page_number_moves_to_footer_with_fields(self):
+        '''A composite footer line carrying an inline page number is detected and converted to fields.'''
+        document = convert_pages('furniture-composite', [
+            text_at(72, 500, f'Scope {n}') + text_at(72, 40, f'ACME Corp | Page {n} of 3')
+            for n in (1, 2, 3)
+        ])
+        assert 'ACME Corp' not in body_text(document)
+        assert all(f'Scope {n}' in body_text(document) for n in (1, 2, 3))
+        for section in document.sections:
+            assert 'ACME Corp' in part_text(section.footer)
+            assert page_fields(section.footer) == ['PAGE', 'NUMPAGES']
+
+    def test_header_and_footer_divider_rules_move_into_furniture(self):
+        '''Horizontal divider rules adjacent to a header or footer emit schema-valid paragraph borders.'''
+        stroke = lambda x0, y0, x1, y1: f'0 0 0 RG 1.0 w {x0} {y0} m {x1} {y1} l S '.encode()
+        document = convert_pages('furniture-rules', [
+            text_at(72, 750, 'ACME BUILDERS')
+            + stroke(72, 740, 540, 740)
+            + text_at(72, 500, f'Body {n}')
+            + stroke(72, 56, 540, 56)
+            + text_at(280, 40, f'Page {n} of 2')
+            for n in (1, 2)
+        ])
+        assert not document.tables
+        for section in document.sections:
+            assert section.header._element.xpath('.//w:pBdr/w:bottom[@w:val="single"]')
+            assert section.footer._element.xpath('.//w:pBdr/w:top[@w:val="single"]')
+            for part in (section.header._element, section.footer._element):
+                for pPr in part.iter(qn('w:pPr')):
+                    assert_schema_order(pPr, docx_helpers.PARAGRAPH_PROPERTY_ORDER)
+                for pBdr in part.iter(qn('w:pBdr')):
+                    assert_schema_order(pBdr, docx_helpers.PARAGRAPH_BORDER_ORDER)
+
+    def test_multirow_boxed_header_table_moves_intact_to_header(self):
+        '''A padded multi-row bordered and shaded header table moves into the header intact.'''
+        stroke = lambda x0, y0, x1, y1: f'0 0 0 RG 0.8 w {x0} {y0} m {x1} {y1} l S '.encode()
+        table_shapes = (
+            b'0.85 0.9 0.95 rg 72 738 468 22 re f 0 0 0 rg '
+            + stroke(72, 760, 540, 760) + stroke(72, 738, 540, 738) + stroke(72, 716, 540, 716)
+            + stroke(72, 716, 72, 760) + stroke(300, 716, 300, 760) + stroke(540, 716, 540, 760)
+        )
+        document = convert_pages('furniture-header-table', [
+            table_shapes
+            + text_at(80, 745, 'PROJECT: Hospital') + text_at(308, 745, 'DOC: SOW')
+            + text_at(80, 723, 'REV: 02') + text_at(308, 723, 'DATE: 2026-10-01')
+            + text_at(72, 500, f'Body {n}')
+            for n in (1, 2)
+        ])
+        assert not document.tables
+        for section in document.sections:
+            assert [(len(t.rows), len(t.columns)) for t in section.header.tables] == [(2, 2)]
+            assert section.header._element.xpath('.//w:shd')
+
+    def test_right_aligned_page_numbers_match_across_digit_width_change(self):
+        '''Right-aligned footers match on x1 when page numbers widen from 1 to 2 digits.'''
+        pages = []
+        for n in range(1, 11):
+            x0 = 484.4 if n < 10 else 478.8
+            pages.append(
+                text_at(72, 700, f'Body top {n}')
+                + text_at(72, 54, f'Body bottom {n}')
+                + text_at(72, 40, 'CONFIDENTIAL')
+                + text_at(x0, 40, f'Page {n} of 10')
+            )
+        document = convert_pages('furniture-right-aligned', pages)
+        assert 'Body bottom 10' in body_text(document)
+        assert 'Body bottom 10' not in part_text(document.sections[9].footer)
+        for section in document.sections:
+            assert page_fields(section.footer) == ['PAGE', 'NUMPAGES']
+
+    def test_floating_banner_image_in_header_moves_to_header_part(self):
+        '''A floating background image overlapping header text moves into the header and round-trips.'''
+        banner = b'q 468 0 0 30 72 735 cm /Im1 Do Q '
+        streams = [banner + text_at(80, 746, 'ACME BANNER HEADER') + text_at(72, 500, f'Body {n}') for n in (1, 2)]
+        pdf_file = os.path.join(output_path, 'furniture-float-banner.pdf')
+        docx_file = os.path.join(output_path, 'furniture-float-banner.docx')
+        layout_file = os.path.join(output_path, 'furniture-float-banner.json')
+        with open(pdf_file, 'wb') as f:
+            f.write(build_pages_pdf_bytes(streams, with_image=True))
+
+        cv = Converter(pdf_file)
+        try:
+            cv.parse(**cv.default_settings)
+            cv.serialize(layout_file)
+        finally:
+            cv.close()
+
+        restored = Converter(pdf_file)
+        try:
+            restored.deserialize(layout_file)
+            restored.make_docx(docx_file, **restored.default_settings)
+        finally:
+            restored.close()
+
+        document = Document(docx_file)
+        assert not document.element.body.xpath('.//w:drawing')
+        for section in document.sections:
+            assert len(section.header._element.xpath('.//w:drawing')) == 1
+
+    def test_body_table_top_row_is_not_promoted_to_header(self):
+        '''A repeated header row inside a body-spanning bordered table stays in the body table.'''
+        stroke = lambda x0, y0, x1, y1: f'0 0 0 RG 0.8 w {x0} {y0} m {x1} {y1} l S '.encode()
+        grid = (
+            stroke(72, 760, 540, 760) + stroke(72, 735, 540, 735) + stroke(72, 300, 540, 300)
+            + stroke(72, 300, 72, 760) + stroke(200, 300, 200, 760) + stroke(540, 300, 540, 760)
+        )
+        document = convert_pages('furniture-body-table', [
+            grid
+            + text_at(80, 745, 'ITEM') + text_at(210, 745, 'DESCRIPTION')
+            + text_at(80, 500, f'{n}') + text_at(210, 500, f'Row body {n}')
+            for n in (1, 2)
+        ])
+        for section in document.sections:
+            assert not part_text(section.header).strip()
+        assert len(document.tables) == 2
+        assert all('ITEM' in table.cell(0, 0).text for table in document.tables)
 
     def test_empty_cell_takes_row_text_spacing(self):
         '''A bare cell copies the row text's spacing and size; a cell holding a run keeps its own.'''

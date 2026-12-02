@@ -80,10 +80,10 @@ class Pages(BaseCollection):
             Pages._promote_furniture(page, raw_page, page_furniture)
             _, _, top, bottom = raw_page.calculate_margin(**settings)
             if page.header:
-                top = max(top, page.header.bbox[3])
+                top = max(top, page.header.clear_bbox[3])
             if page.footer:
                 settle = footer_settle(raw_page.height, page.footer.bbox[3])
-                bottom = max(bottom, raw_page.height - page.footer.bbox[1] - settle)
+                bottom = max(bottom, raw_page.height - page.footer.clear_bbox[1] - settle)
             raw_page.margin = page.margin = (left, right, top, bottom)
             for layout in (page.header, page.footer):
                 if layout:
@@ -96,17 +96,25 @@ class Pages(BaseCollection):
 
     @staticmethod
     def _promote_furniture(page, raw_page, furniture):
-        '''Move header and footer lines and shapes out of the page body into their own layouts.'''
+        '''Move header and footer lines, shapes, and floating images out of the page body.'''
         moved = {id(element) for element in (
             list(furniture.header_lines) + list(furniture.footer_lines)
             + list(furniture.header_shapes) + list(furniture.footer_shapes))}
-        page.page_number_fields = furniture.page_number_fields
-        for name, lines, shapes in (
-            ('header', furniture.header_lines, furniture.header_shapes),
-            ('footer', furniture.footer_lines, furniture.footer_shapes),
+        moved_floats = {id(image) for image in (
+            furniture.header_float_images + furniture.footer_float_images)}
+        page.header_page_number_fields = furniture.header_page_number_fields
+        page.footer_page_number_fields = furniture.footer_page_number_fields
+        page.page_number = furniture.page_number
+        page.total_pages = furniture.total_pages
+        for name, from_top, lines, shapes, floats in (
+            ('header', True, furniture.header_lines, furniture.header_shapes, furniture.header_float_images),
+            ('footer', False, furniture.footer_lines, furniture.footer_shapes, furniture.footer_float_images),
         ):
             if not lines:
                 continue
-            setattr(page, name, FurnitureLayout.from_elements(lines, shapes))
+            setattr(page, name, FurnitureLayout.from_elements(
+                lines, shapes, from_top=from_top, float_images=floats))
         raw_page.blocks.reset([line for line in raw_page.blocks if id(line) not in moved])
         raw_page.shapes.reset([shape for shape in raw_page.shapes if id(shape) not in moved])
+        if moved_floats:
+            page.float_images.reset([image for image in page.float_images if id(image) not in moved_floats])

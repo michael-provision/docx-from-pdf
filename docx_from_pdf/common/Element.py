@@ -35,7 +35,7 @@ class Element(IText):
         Args:
             Rotation_matrix (Matrix): target matrix
         """
-        if rotation_matrix and isinstance(rotation_matrix, Matrix):
+        if isinstance(rotation_matrix, Matrix):
             cls.ROTATION_MATRIX = rotation_matrix
 
 

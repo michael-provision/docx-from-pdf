@@ -92,12 +92,25 @@ class Page(BasePage):
         # page header, footer
         self.header = header
         self.footer = footer
-        self.page_number_fields = False
+        self.header_page_number_fields = False
+        self.footer_page_number_fields = False
+        self.page_number = None
+        self.total_pages = None
 
         # floating images are separate node under page
         self.float_images = float_images or BaseCollection()
 
         self._finalized = False
+
+
+    @property
+    def page_number_fields(self):
+        return self.header_page_number_fields or self.footer_page_number_fields
+
+    @page_number_fields.setter
+    def page_number_fields(self, value:bool):
+        self.header_page_number_fields = bool(value)
+        self.footer_page_number_fields = bool(value)
 
 
     @property
@@ -114,7 +127,11 @@ class Page(BasePage):
             'sections': self.sections.store(),
             'header'  : self.header.store() if self.header else None,
             'footer'  : self.footer.store() if self.footer else None,
+            'header_page_number_fields': self.header_page_number_fields,
+            'footer_page_number_fields': self.footer_page_number_fields,
             'page_number_fields': self.page_number_fields,
+            'page_number': self.page_number,
+            'total_pages': self.total_pages,
             'floats'  : self.float_images.store()
         }
         return res
@@ -134,7 +151,11 @@ class Page(BasePage):
         self.sections.restore(data.get('sections', []))
         self.header = FurnitureLayout.restore(data['header']) if data.get('header') else None
         self.footer = FurnitureLayout.restore(data['footer']) if data.get('footer') else None
-        self.page_number_fields = data.get('page_number_fields', False)
+        legacy_fields = data.get('page_number_fields', False)
+        self.header_page_number_fields = data.get('header_page_number_fields', legacy_fields)
+        self.footer_page_number_fields = data.get('footer_page_number_fields', legacy_fields)
+        self.page_number = data.get('page_number')
+        self.total_pages = data.get('total_pages')
 
         # float images
         self._restore_float_images(data.get('floats', []))
@@ -240,10 +261,19 @@ class Page(BasePage):
         part.is_linked_to_previous = False
         placeholder = part.paragraphs[0]._p if part.paragraphs else None
         layout.make_docx(FurnitureContainer(part, Pt(x1 - x0)))
-        if placeholder is not None and len(part._element) > 1 and not placeholder.xpath('.//w:t'):
+        if placeholder is not None and len(part._element) > 1 \
+            and not placeholder.xpath('.//w:r') and not placeholder.xpath('.//w:pBdr'):
             part._element.remove(placeholder)
-        if self.page_number_fields:
-            insert_page_number_fields(part._element)
+        if layout.float_images:
+            target = part.paragraphs[0] if part.paragraphs else part.add_paragraph()
+            for image in layout.float_images:
+                image.make_docx(target)
+        if getattr(self, f'{name}_page_number_fields'):
+            insert_page_number_fields(
+                part._element,
+                page_number=self.page_number,
+                total_pages=self.total_pages,
+            )
 
 
     def _restore_float_images(self, raws:list):
