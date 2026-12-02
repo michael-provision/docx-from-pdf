@@ -53,6 +53,7 @@ CELL_BORDER_ORDER = (
     'w:top', 'w:start', 'w:bottom', 'w:end', 'w:insideH', 'w:insideV', 'w:tl2br',
     'w:tr2bl',
 )
+PARAGRAPH_BORDER_ORDER = ('w:top', 'w:left', 'w:bottom', 'w:right', 'w:between', 'w:bar')
 CELL_MARGIN_ORDER = ('w:top', 'w:start', 'w:bottom', 'w:end')
 
 
@@ -178,6 +179,30 @@ def reset_paragraph_format(p, line_spacing:float=1.05):
     set_child_in_order(p._p.get_or_add_pPr(), parse_xml(xml), PARAGRAPH_PROPERTY_ORDER)
 
     return pf
+
+
+def set_paragraph_border(paragraph, **kwargs):
+    '''Set paragraph border(s), e.g. top or bottom horizontal divider rules.
+
+    Args:
+        paragraph (Paragraph): ``python-docx`` paragraph instance.
+        kwargs (dict): Dict with keys from top, left, bottom, right, between, bar.
+    '''
+    pPr = paragraph._p.get_or_add_pPr()
+    pBdr = pPr.find(qn('w:pBdr'))
+    if pBdr is None:
+        pBdr = set_child_in_order(pPr, OxmlElement('w:pBdr'), PARAGRAPH_PROPERTY_ORDER)
+
+    for tag in PARAGRAPH_BORDER_ORDER:
+        edge_data = kwargs.get(tag[2:])
+        if not edge_data:
+            continue
+        element = pBdr.find(qn(tag))
+        if element is None:
+            element = set_child_in_order(pBdr, OxmlElement(tag), PARAGRAPH_BORDER_ORDER)
+        for key in ('val', 'sz', 'space', 'color', 'shadow'):
+            if key in edge_data:
+                element.set(qn('w:{}'.format(key)), str(edge_data[key]))
 
 
 def set_hidden_property(p):
